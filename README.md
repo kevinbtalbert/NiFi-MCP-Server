@@ -101,15 +101,15 @@ You'll need a Programmatic Access Token (PAT) generated in Snowflake. See the [S
 
 ## Setup
 
-### Option 1: Claude Desktop (Local)
+### Option 1: Using `uv` (Recommended)
+
+`uv` is a fast Python package installer and resolver. [Install uv](https://docs.astral.sh/uv/getting-started/installation/) first if you don't have it.
 
 1. **Clone and install:**
    ```bash
    git clone https://github.com/kevinbtalbert/nifi-mcp-server.git
    cd nifi-mcp-server
-   python3 -m venv .venv
-   source .venv/bin/activate
-   pip install -e .
+   uv sync
    ```
 
 2. **Configure Claude Desktop** - Edit `~/Library/Application Support/Claude/claude_desktop_config.json`:
@@ -117,8 +117,11 @@ You'll need a Programmatic Access Token (PAT) generated in Snowflake. See the [S
     {
       "mcpServers": {
         "nifi-mcp-server": {
-          "command": "/FULL/PATH/TO/NiFi-MCP-Server/.venv/bin/python",
+          "command": "/opt/homebrew/bin/uv",
           "args": [
+            "run",
+            "--project",
+            "/FULL/PATH/TO/NiFi-MCP-Server",
             "-m",
             "nifi_mcp_server.server"
           ],
@@ -126,7 +129,7 @@ You'll need a Programmatic Access Token (PAT) generated in Snowflake. See the [S
             "MCP_TRANSPORT": "stdio",
             "OPENFLOW_BASE_URL": "https://of--sfengineering-openflow-dev-preprod8.awsuswest2preprod8.pp-snowflakecomputing.app/ncover-pp8",
             "OPENFLOW_PAT": "<your_programmatic_access_token>",
-            "NIFI_READONLY": "true"
+            "NIFI_READONLY": "false"
           }
         }
       }
@@ -135,7 +138,29 @@ You'll need a Programmatic Access Token (PAT) generated in Snowflake. See the [S
 
 3. **Restart Claude Desktop** and start asking questions about your NiFi flows!
 
-### Option 2: Direct Installation (with uvx)
+### Option 2: Using Snowflake Cortex
+
+For Snowflake Cortex users, add the MCP server using the CLI:
+
+```bash
+cortex mcp add nifi-mcp-server /opt/homebrew/bin/uv \
+  --args "run,--project,/FULL/PATH/TO/NiFi-MCP-Server,-m,nifi_mcp_server.server" \
+  --env "OPENFLOW_BASE_URL=https://of--your-account.snowflakecomputing.app/your-prefix,OPENFLOW_PAT=<your_pat_token>,NIFI_READONLY=false,MCP_TRANSPORT=stdio"
+```
+
+Or configure at runtime via chat (no env vars needed):
+
+```bash
+cortex mcp add nifi-mcp-server /opt/homebrew/bin/uv \
+  --args "run,--project,/FULL/PATH/TO/NiFi-MCP-Server,-m,nifi_mcp_server.server" \
+  --env "MCP_TRANSPORT=stdio,NIFI_READONLY=false"
+```
+
+Then in chat: "Configure connection to [your-url] with PAT token [your-token]"
+
+**Note:** Replace `/opt/homebrew/bin/uv` with your actual `uv` path (find with `which uv`).
+
+### Option 3: Direct Installation (with uvx)
 
 For quick installation without cloning, use the `uvx` command:
 

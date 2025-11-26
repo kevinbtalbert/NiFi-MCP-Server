@@ -182,10 +182,10 @@ def create_server(conn_manager: ConnectionManager, readonly: bool) -> FastMCP:
 		return _redact_sensitive(data)
 
 	@app.tool()
-	async def get_bulletins(after_ms: Optional[int] = None) -> Dict[str, Any]:
+	async def get_bulletins(after_ms: int = 0) -> Dict[str, Any]:
 		"""Get recent bulletins since a timestamp in ms (read-only). Works with both NiFi 1.x and 2.x."""
 		nifi = conn_manager.get_client()
-		data = nifi.get_bulletins(after_ms)
+		data = nifi.get_bulletins(None if after_ms == 0 else after_ms)
 		return _redact_sensitive(data)
 
 	@app.tool()
@@ -224,10 +224,10 @@ def create_server(conn_manager: ConnectionManager, readonly: bool) -> FastMCP:
 		return _redact_sensitive(data)
 
 	@app.tool()
-	async def get_controller_services(process_group_id: Optional[str] = None) -> Dict[str, Any]:
-		"""Get controller services (read-only). If process_group_id is None, returns controller-level services. Works with both NiFi 1.x and 2.x."""
+	async def get_controller_services(process_group_id: str = "") -> Dict[str, Any]:
+		"""Get controller services (read-only). If process_group_id is empty, returns controller-level services. Works with both NiFi 1.x and 2.x."""
 		nifi = conn_manager.get_client()
-		data = nifi.get_controller_services(process_group_id)
+		data = nifi.get_controller_services(None if process_group_id == "" else process_group_id)
 		return _redact_sensitive(data)
 
 	# ===== Additional Read-Only Tools =====
@@ -603,7 +603,7 @@ def create_server(conn_manager: ConnectionManager, readonly: bool) -> FastMCP:
 			bucket_id: str,
 			flow_id: str,
 			flow_name: str,
-			version: Optional[str] = None,
+			version: str = "",
 			position_x: float = 0.0,
 			position_y: float = 0.0
 		) -> Dict[str, Any]:
@@ -618,7 +618,7 @@ def create_server(conn_manager: ConnectionManager, readonly: bool) -> FastMCP:
 				bucket_id: Bucket ID in the registry
 				flow_id: Flow ID to import
 				flow_name: Name for the imported process group
-				version: Version string to import (e.g., "0.17.0-4b21614"). If not specified, imports latest version.
+				version: Version string to import (e.g., "0.17.0-4b21614"). If empty, imports latest version.
 				position_x: X coordinate on canvas
 				position_y: Y coordinate on canvas
 			"""
@@ -630,12 +630,12 @@ def create_server(conn_manager: ConnectionManager, readonly: bool) -> FastMCP:
 			
 			data = nifi.import_versioned_flow(
 				parent_pg_id, registry_id, bucket_id, flow_id, 
-				flow_name, version, position_x, position_y
+				flow_name, None if version == "" else version, position_x, position_y
 			)
 			return _redact_sensitive(data)
 		
 		@app.tool()
-		async def start_new_flow(flow_name: str, parent_pg_id: str = None) -> Dict[str, Any]:
+		async def start_new_flow(flow_name: str, parent_pg_id: str = "") -> Dict[str, Any]:
 			"""Start a new NiFi flow following best practices. **WRITE OPERATION** - Requires NIFI_READONLY=false.
 			
 			🌟 RECOMMENDED WAY to start building flows!
@@ -649,13 +649,13 @@ def create_server(conn_manager: ConnectionManager, readonly: bool) -> FastMCP:
 			
 			Args:
 			  flow_name: Descriptive name for your flow (e.g., "ETL Pipeline", "Kafka Integration")
-			  parent_pg_id: Optional parent process group (defaults to root)
+			  parent_pg_id: Optional parent process group (empty string defaults to root)
 			
 			Example: start_new_flow("Data Ingestion Pipeline")
 			"""
 			nifi = conn_manager.get_client()
 			smart_builder = SmartFlowBuilder(nifi)
-			result = smart_builder.start_new_flow(flow_name, parent_pg_id)
+			result = smart_builder.start_new_flow(flow_name, None if parent_pg_id == "" else parent_pg_id)
 			return _redact_sensitive(result)
 		
 		@app.tool()
@@ -772,15 +772,16 @@ def create_server(conn_manager: ConnectionManager, readonly: bool) -> FastMCP:
 			return _redact_sensitive(data)
 		
 		@app.tool()
-		async def update_parameter_context(context_id: str, version: int, name: str = None, parameters: str = None) -> Dict[str, Any]:
+		async def update_parameter_context(context_id: str, version: int, name: str = "", parameters: str = "") -> Dict[str, Any]:
 			"""Update parameter context. **WRITE OPERATION** - Requires NIFI_READONLY=false.
 			
 			Parameters should be JSON array if provided.
 			"""
 			nifi = conn_manager.get_client()
 			import json
+			name_val = None if name == "" else name
 			params_list = json.loads(parameters) if parameters else None
-			data = nifi.update_parameter_context(context_id, version, name, None, params_list)
+			data = nifi.update_parameter_context(context_id, version, name_val, None, params_list)
 			return _redact_sensitive(data)
 		
 		@app.tool()

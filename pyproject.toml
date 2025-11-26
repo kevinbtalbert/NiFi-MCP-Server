@@ -19,8 +19,8 @@ dependencies = [
 [project.scripts]
 run-server = "nifi_mcp_server.server:main"
 
-[tool.uv]
-dev-dependencies = [
+[dependency-groups]
+dev = [
   "pytest>=8.2.0",
   "pytest-httpserver>=1.0.10",
   "ruff>=0.6.0",

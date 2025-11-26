@@ -1,7 +1,7 @@
 [project]
 name = "nifi-mcp-server"
 version = "0.8.0"
-description = "MCP server for Apache NiFi behind Knox with flow building capabilities"
+description = "MCP server for Apache NiFi via Snowflake Openflow with flow building capabilities"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }

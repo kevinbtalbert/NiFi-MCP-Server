@@ -16,40 +16,30 @@ class SetupGuide:
         """Get required configuration with descriptions and examples."""
         return {
             "connection": {
-                "NIFI_API_BASE": {
-                    "description": "Full NiFi API base URL (required)",
-                    "example": "https://nifi-host.com/nifi-2-dh/cdp-proxy/nifi-app/nifi-api",
+                "OPENFLOW_BASE_URL": {
+                    "description": "Snowflake Openflow base URL (required)",
+                    "example": "https://of--sfengineering-openflow-dev-preprod8.awsuswest2preprod8.pp-snowflakecomputing.app/ncover-pp8",
                     "required": True
                 }
             },
             "authentication": {
-                "KNOX_TOKEN": {
-                    "description": "Knox JWT Bearer token (recommended for CDP)",
-                    "example": "eyJqa3UiOi...(long JWT token)",
-                    "required": False
-                },
-                "KNOX_COOKIE": {
-                    "description": "Knox authentication cookie (alternative)",
-                    "example": "hadoop-jwt=eyJqa3UiOi...",
-                    "required": False
-                },
-                "KNOX_USER": {
-                    "description": "Knox username (for basic auth)",
-                    "example": "admin",
-                    "required": False
-                },
-                "KNOX_PASSWORD": {
-                    "description": "Knox password (for basic auth)",
-                    "example": "password123",
-                    "required": False,
+                "OPENFLOW_PAT": {
+                    "description": "Snowflake Programmatic Access Token (PAT) for authentication",
+                    "example": "sfp-...(your PAT token)",
+                    "required": True,
                     "sensitive": True
                 }
             },
             "security": {
-                "KNOX_VERIFY_SSL": {
+                "VERIFY_SSL": {
                     "description": "Verify SSL certificates (true/false)",
                     "example": "true",
                     "default": "true",
+                    "required": False
+                },
+                "CA_BUNDLE": {
+                    "description": "Path to custom CA certificate bundle",
+                    "example": "/path/to/ca-bundle.crt",
                     "required": False
                 }
             },
@@ -74,31 +64,25 @@ class SetupGuide:
         errors = []
         warnings = []
         
-        # Check required: NIFI_API_BASE
-        nifi_api_base = os.getenv("NIFI_API_BASE")
-        if not nifi_api_base:
-            errors.append("❌ NIFI_API_BASE is required but not set")
-            errors.append("   Example: export NIFI_API_BASE='https://nifi-host.com/nifi-api'")
-        elif not nifi_api_base.startswith("http"):
-            errors.append("❌ NIFI_API_BASE must start with 'http://' or 'https://'")
+        # Check required: OPENFLOW_BASE_URL
+        openflow_base_url = os.getenv("OPENFLOW_BASE_URL")
+        if not openflow_base_url:
+            errors.append("❌ OPENFLOW_BASE_URL is required but not set")
+            errors.append("   Example: export OPENFLOW_BASE_URL='https://of--yourinstance.snowflakecomputing.app/your-prefix'")
+        elif not openflow_base_url.startswith("http"):
+            errors.append("❌ OPENFLOW_BASE_URL must start with 'http://' or 'https://'")
         
-        # Check authentication (at least one method)
-        knox_token = os.getenv("KNOX_TOKEN")
-        knox_cookie = os.getenv("KNOX_COOKIE")
-        knox_user = os.getenv("KNOX_USER")
-        knox_password = os.getenv("KNOX_PASSWORD")
-        
-        has_auth = any([knox_token, knox_cookie, (knox_user and knox_password)])
-        
-        if not has_auth:
-            warnings.append("⚠️  No authentication configured (requests will fail if auth is required)")
-            warnings.append("   Recommended: Set KNOX_TOKEN for CDP NiFi")
-            warnings.append("   Example: export KNOX_TOKEN='eyJqa3UiOi...'")
+        # Check required: OPENFLOW_PAT
+        openflow_pat = os.getenv("OPENFLOW_PAT")
+        if not openflow_pat:
+            errors.append("❌ OPENFLOW_PAT (Programmatic Access Token) is required but not set")
+            errors.append("   Example: export OPENFLOW_PAT='sfp-...'")
+            errors.append("   See: https://docs.snowflake.com/en/user-guide/programmatic-access-tokens")
         
         # Check SSL verification
-        verify_ssl = os.getenv("KNOX_VERIFY_SSL", "true").lower()
+        verify_ssl = os.getenv("VERIFY_SSL", "true").lower()
         if verify_ssl == "false":
-            warnings.append("⚠️  SSL verification disabled (KNOX_VERIFY_SSL=false)")
+            warnings.append("⚠️  SSL verification disabled (VERIFY_SSL=false)")
             warnings.append("   This is insecure for production use")
         
         # Check readonly mode
@@ -116,32 +100,28 @@ class SetupGuide:
         return """
 ╔══════════════════════════════════════════════════════════════════════════════╗
 ║                                                                              ║
-║                     NiFi MCP Server - Setup Guide                            ║
+║           NiFi MCP Server - Snowflake Openflow Setup Guide                  ║
 ║                                                                              ║
 ╚══════════════════════════════════════════════════════════════════════════════╝
 
 📋 REQUIRED CONFIGURATION
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-1. NiFi API Base URL (REQUIRED)
+1. Snowflake Openflow Base URL (REQUIRED)
    
-   For CDP NiFi:
-   export NIFI_API_BASE="https://<nifi-host>/nifi-2-dh/cdp-proxy/nifi-app/nifi-api"
+   Your Openflow URL will look like:
+   https://of--<account>-<suffix>.snowflakecomputing.app/<your-prefix>
    
-   For standalone NiFi:
-   export NIFI_API_BASE="https://<nifi-host>:8443/nifi-api"
+   Example:
+   export OPENFLOW_BASE_URL="https://of--sfengineering-openflow-dev-preprod8.awsuswest2preprod8.pp-snowflakecomputing.app/ncover-pp8"
 
-2. Authentication (Choose ONE method)
+2. Programmatic Access Token (REQUIRED)
    
-   Option A - Knox JWT Token (Recommended for CDP):
-   export KNOX_TOKEN="eyJqa3UiOi..."
+   Generate a PAT token in Snowflake and use it for authentication:
+   export OPENFLOW_PAT="sfp-..."
    
-   Option B - Knox Cookie:
-   export KNOX_COOKIE="hadoop-jwt=eyJqa3UiOi..."
-   
-   Option C - Basic Auth:
-   export KNOX_USER="your_username"
-   export KNOX_PASSWORD="your_password"
+   📖 PAT Documentation:
+   https://docs.snowflake.com/en/user-guide/programmatic-access-tokens
 
 3. Permissions (Optional)
    
@@ -155,28 +135,41 @@ class SetupGuide:
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 SSL Verification (production):
-export KNOX_VERIFY_SSL="true"  # Default
+export VERIFY_SSL="true"  # Default
 
 SSL Verification (dev/test with self-signed certs):
-export KNOX_VERIFY_SSL="false"
+export VERIFY_SSL="false"
 
 Custom CA Bundle:
-export KNOX_CA_BUNDLE="/path/to/ca-bundle.crt"
+export CA_BUNDLE="/path/to/ca-bundle.crt"
 
-⚡ QUICK START FOR CDP NIFI
+⚡ QUICK START FOR SNOWFLAKE OPENFLOW
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-# 1. Set your NiFi URL
-export NIFI_API_BASE="https://nifi-2-dh-management0.my-cluster.com/nifi-2-dh/cdp-proxy/nifi-app/nifi-api"
+# 1. Set your Openflow base URL
+export OPENFLOW_BASE_URL="https://of--sfengineering-openflow-dev-preprod8.awsuswest2preprod8.pp-snowflakecomputing.app/ncover-pp8"
 
-# 2. Set your Knox token
-export KNOX_TOKEN="eyJqa3UiOi..."
+# 2. Set your Programmatic Access Token
+export OPENFLOW_PAT="sfp-your-token-here"
 
 # 3. Enable write operations (for building flows)
 export NIFI_READONLY="false"
 
 # 4. Verify configuration
 python -c "from nifi_mcp_server.setup_helper import SetupGuide; SetupGuide.check_and_report()"
+
+📝 GENERATING A PROGRAMMATIC ACCESS TOKEN
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+In Snowflake, run the following SQL to create a PAT:
+
+  ALTER USER <username> ADD PROGRAMMATIC ACCESS TOKEN <token_name>;
+
+This will return a token starting with "sfp-". Store this securely and use it
+as your OPENFLOW_PAT environment variable.
+
+For more details:
+https://docs.snowflake.com/en/user-guide/programmatic-access-tokens
 
 ✅ VERIFICATION
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -213,15 +206,11 @@ python -c "from nifi_mcp_server.setup_helper import SetupGuide; SetupGuide.check
         if is_valid and not warnings:
             print("✅ Configuration is valid!\n")
             print("📝 Current configuration:")
-            print(f"   NIFI_API_BASE: {os.getenv('NIFI_API_BASE')}")
+            print(f"   OPENFLOW_BASE_URL: {os.getenv('OPENFLOW_BASE_URL')}")
             print(f"   NIFI_READONLY: {os.getenv('NIFI_READONLY', 'true')}")
             
-            if os.getenv("KNOX_TOKEN"):
-                print(f"   Authentication: Knox JWT Token (configured)")
-            elif os.getenv("KNOX_COOKIE"):
-                print(f"   Authentication: Knox Cookie (configured)")
-            elif os.getenv("KNOX_USER"):
-                print(f"   Authentication: Basic Auth (user: {os.getenv('KNOX_USER')})")
+            if os.getenv("OPENFLOW_PAT"):
+                print(f"   Authentication: Programmatic Access Token (configured)")
             else:
                 print(f"   Authentication: None")
             print()
@@ -250,20 +239,20 @@ The NiFi MCP Server requires configuration before use.
 📋 MINIMUM REQUIRED:
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-1. Set your NiFi API base URL:
-   export NIFI_API_BASE="https://<your-nifi-host>/nifi-api"
+1. Set your Snowflake Openflow base URL:
+   export OPENFLOW_BASE_URL="https://of--yourinstance.snowflakecomputing.app/your-prefix"
 
-2. Set authentication (Knox token recommended for CDP):
-   export KNOX_TOKEN="<your-jwt-token>"
+2. Set your Programmatic Access Token:
+   export OPENFLOW_PAT="sfp-your-token-here"
 
 3. Enable write operations (if you want to build flows):
    export NIFI_READONLY="false"
 
-💡 QUICK EXAMPLE FOR CDP NIFI:
+💡 QUICK EXAMPLE FOR SNOWFLAKE OPENFLOW:
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-export NIFI_API_BASE="https://nifi-2-dh-management0.my-cluster.com/nifi-2-dh/cdp-proxy/nifi-app/nifi-api"
-export KNOX_TOKEN="eyJqa3UiOi..."
+export OPENFLOW_BASE_URL="https://of--sfengineering-openflow-dev-preprod8.awsuswest2preprod8.pp-snowflakecomputing.app/ncover-pp8"
+export OPENFLOW_PAT="sfp-..."
 export NIFI_READONLY="false"
 
 📖 For detailed setup instructions:
@@ -272,6 +261,9 @@ export NIFI_READONLY="false"
 Run: python -c "from nifi_mcp_server.setup_helper import SetupGuide; print(SetupGuide.get_setup_instructions())"
 
 Or check the README.md file in the project root.
+
+Generate a PAT in Snowflake:
+https://docs.snowflake.com/en/user-guide/programmatic-access-tokens
 
 """
 

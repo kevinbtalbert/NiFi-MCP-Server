@@ -1,6 +1,6 @@
-# NiFi MCP Server (via Knox)
+# NiFi MCP Server for Snowflake Openflow
 
-Model Context Protocol server providing selectable read and write access to Apache NiFi via Apache Knox.
+Model Context Protocol server providing selectable read and write access to Apache NiFi via Snowflake Openflow using Programmatic Access Tokens (PAT).
 
 **Works with both NiFi 1.x and 2.x** - automatic version detection and adaptation.
 
@@ -9,10 +9,13 @@ Model Context Protocol server providing selectable read and write access to Apac
 ## Features
 
 - **Automatic version detection** - Detects NiFi 1.x vs 2.x and adapts behavior
-- **Knox authentication** - Supports Bearer tokens, cookies, and passcode tokens for CDP deployments
+- **Snowflake Openflow authentication** - Uses Programmatic Access Tokens (PAT) for secure authentication
+- **Flexible configuration** - Configure via environment variables OR at runtime via chat
 - **Read-only by default** - Safe exploration of NiFi flows and configuration
 - **Intelligent flow building** - Pattern recognition and requirements gathering for complex flows
-- **24 read-only MCP tools** for exploring NiFi:
+- **30 read-only MCP tools** for exploring NiFi:
+  - `configure_connection(base_url, pat_token)` - Configure NiFi connection at runtime (alternative to env vars)
+  - `get_connection_info()` - Check current connection status
   - `get_nifi_version()` - Version and build information
   - `get_root_process_group()` - Root process group details
   - `list_processors(process_group_id)` - List processors in a process group
@@ -20,6 +23,10 @@ Model Context Protocol server providing selectable read and write access to Apac
   - `get_bulletins(after_ms?)` - Recent bulletins and alerts
   - `list_parameter_contexts()` - Parameter contexts
   - `get_controller_services(process_group_id?)` - Controller services
+  - `list_registries()` - List all NiFi Registry clients
+  - `get_registry_buckets(registry_id)` - Get all buckets in a registry
+  - `get_registry_flows(registry_id, bucket_id)` - Get all flows in a bucket
+  - `get_registry_flow_versions(registry_id, bucket_id, flow_id)` - Get all versions of a flow
   - `get_processor_types()` - Available processor types for flow building
   - `search_flow(query)` - Search for components in the flow
   - `get_connection_details(connection_id)` - Detailed connection information
@@ -37,7 +44,7 @@ Model Context Protocol server providing selectable read and write access to Apac
   - `get_setup_instructions()` - Interactive setup guidance for NiFi MCP Server
   - `get_best_practices_guide()` - Best practices for building NiFi flows
   - `get_recommended_workflow(flow_type)` - Step-by-step guidance for common flow patterns
-- **42 write operations** (when `NIFI_READONLY=false`):
+- **43 write operations** (when `NIFI_READONLY=false`):
   - `start_processor(processor_id, version)` - Start a processor
   - `stop_processor(processor_id, version)` - Stop a processor
   - `create_processor(...)` - Create a new processor
@@ -74,17 +81,23 @@ Model Context Protocol server providing selectable read and write access to Apac
   - `enable_all_controller_services_in_group(pg_id)` - Bulk enable all services at once
   - `terminate_processor(processor_id, version)` - Force-terminate stuck processor (last resort)
   - `start_new_flow(flow_name, flow_description)` - Smart flow builder that automatically creates process groups and enforces best practices
+  - `import_versioned_flow(parent_pg_id, registry_id, bucket_id, flow_id, flow_name, version?, x?, y?)` - Import a versioned flow from a NiFi Registry
 
 ## Quick Start
 
-### For CDP NiFi deployments
+### For Snowflake Openflow deployments
 
-Your NiFi API base URL will typically be:
+Your Openflow base URL will typically look like:
 ```
-https://<your-nifi-host>/nifi-2-dh/cdp-proxy/nifi-app/nifi-api
+https://of--<account>-<suffix>.snowflakecomputing.app/<your-prefix>
 ```
 
-Get your Knox JWT token from the CDP UI and use it with the configurations below.
+For example:
+```
+https://of--sfengineering-openflow-dev-preprod8.awsuswest2preprod8.pp-snowflakecomputing.app/ncover-pp8
+```
+
+You'll need a Programmatic Access Token (PAT) generated in Snowflake. See the [Snowflake PAT documentation](https://docs.snowflake.com/en/user-guide/programmatic-access-tokens) for details.
 
 ## Setup
 
@@ -111,8 +124,8 @@ Get your Knox JWT token from the CDP UI and use it with the configurations below
           ],
           "env": {
             "MCP_TRANSPORT": "stdio",
-            "NIFI_API_BASE": "https://nifi-2-dh-management0.yourshere.cloudera.site/nifi-2-dh/cdp-proxy/nifi-app/nifi-api",
-            "KNOX_TOKEN": "<your_knox_bearer_token>",
+            "OPENFLOW_BASE_URL": "https://of--sfengineering-openflow-dev-preprod8.awsuswest2preprod8.pp-snowflakecomputing.app/ncover-pp8",
+            "OPENFLOW_PAT": "<your_programmatic_access_token>",
             "NIFI_READONLY": "true"
           }
         }
@@ -122,9 +135,9 @@ Get your Knox JWT token from the CDP UI and use it with the configurations below
 
 3. **Restart Claude Desktop** and start asking questions about your NiFi flows!
 
-### Option 2: Direct Installation (Cloudera Agent Studio)
+### Option 2: Direct Installation (with uvx)
 
-For use with Cloudera Agent Studio, use the `uvx` command:
+For quick installation without cloning, use the `uvx` command:
 
 ```json
 {
@@ -138,8 +151,8 @@ For use with Cloudera Agent Studio, use the `uvx` command:
       ],
       "env": {
         "MCP_TRANSPORT": "stdio",
-        "NIFI_API_BASE": "https://nifi-2-dh-management0.yourshere.cloudera.site/nifi-2-dh/cdp-proxy/nifi-app/nifi-api",
-        "KNOX_TOKEN": "<your_knox_bearer_token>",
+        "OPENFLOW_BASE_URL": "https://of--sfengineering-openflow-dev-preprod8.awsuswest2preprod8.pp-snowflakecomputing.app/ncover-pp8",
+        "OPENFLOW_PAT": "<your_programmatic_access_token>",
         "NIFI_READONLY": "true"
       }
     }
@@ -149,28 +162,67 @@ For use with Cloudera Agent Studio, use the `uvx` command:
 
 ## Configuration Options
 
-All configuration is done via environment variables:
+Configuration can be provided via **environment variables** OR **at runtime via chat**:
+
+### Environment Variables (Optional)
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `NIFI_API_BASE` | Yes* | Full NiFi API URL (e.g., `https://host/nifi-2-dh/cdp-proxy/nifi-app/nifi-api`) |
-| `KNOX_TOKEN` | Yes* | Knox JWT token for authentication |
-| `KNOX_GATEWAY_URL` | No | Knox gateway URL (alternative to `NIFI_API_BASE`) |
-| `KNOX_COOKIE` | No | Alternative: provide full cookie string instead of token |
-| `KNOX_PASSCODE_TOKEN` | No | Alternative: Knox passcode token (auto-exchanged for JWT) |
+| `OPENFLOW_BASE_URL` | Optional* | Snowflake Openflow base URL (e.g., `https://of--account.snowflakecomputing.app/prefix`) |
+| `OPENFLOW_PAT` | Optional* | Snowflake Programmatic Access Token for authentication |
 | `NIFI_READONLY` | No | Read-only mode (default: `true`) |
-| `KNOX_VERIFY_SSL` | No | Verify SSL certificates (default: `true`) |
-| `KNOX_CA_BUNDLE` | No | Path to CA certificate bundle |
+| `VERIFY_SSL` | No | Verify SSL certificates (default: `true`) |
+| `CA_BUNDLE` | No | Path to CA certificate bundle |
 
-\* Either `NIFI_API_BASE` or `KNOX_GATEWAY_URL` is required
+**\*Required if not configured via chat.** If you don't set these environment variables, you can configure them at runtime using the `configure_connection()` tool.
 
+### Runtime Configuration via Chat
 
-For the NIFI_API_BASE, form using the url from Knox (less `-token`), and add the postfix `/nifi-app/nifi-api`
-So, `https://nifi-2-dh-management0.yourdomain.cloudera.site/nifi-2-dh/cdp-proxy-token` becomes `https://nifi-2-dh-management0.yourdomain.cloudera.site/nifi-2-dh/cdp-proxy/nifi-app/nifi-api`
+If you prefer not to set environment variables, you can configure the connection during your chat session:
 
-Get Knox Token from the Flow Management Datahub Knox instance:
+**Using the MCP tools:**
+- `configure_connection(base_url, pat_token)` - Set or update your connection settings
+- `get_connection_info()` - Check current connection status
 
-![](/screenshots/knox-token-generation.png)
+**Example:**
+```
+User: "Configure my connection to https://of--myaccount.snowflakecomputing.app/myprefix with PAT token sfp-abc123..."
+Assistant: [Uses configure_connection tool to set up the connection]
+
+User: "Now show me the NiFi version"
+Assistant: [Uses get_nifi_version tool successfully]
+```
+
+This is useful when:
+- You want to switch between multiple NiFi environments
+- You prefer not to store credentials in config files
+- You're testing or demonstrating the MCP server
+
+### Generating a Programmatic Access Token (PAT)
+
+To create a PAT in Snowflake, run the following SQL command:
+
+```sql
+ALTER USER <username> ADD PROGRAMMATIC ACCESS TOKEN <token_name>;
+```
+
+This will return a token starting with `sfp-`. Store this securely and use it as your `OPENFLOW_PAT` environment variable.
+
+**Example:**
+```sql
+ALTER USER myuser ADD PROGRAMMATIC ACCESS TOKEN nifi_mcp_token;
+```
+
+For more details, see the [Snowflake PAT documentation](https://docs.snowflake.com/en/user-guide/programmatic-access-tokens).
+
+### Using the API
+
+The NiFi API is accessed at `{OPENFLOW_BASE_URL}/nifi-api`. For example:
+
+```bash
+curl -s -H "Authorization: Bearer $OPENFLOW_PAT" \
+  "https://of--sfengineering-openflow-dev-preprod8.awsuswest2preprod8.pp-snowflakecomputing.app/ncover-pp8/nifi-api/flow/about"
+```
 
 
 ## Example Usage

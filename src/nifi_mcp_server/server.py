@@ -7,7 +7,7 @@ from typing import Any, Dict, Optional
 import anyio
 
 from .config import ServerConfig
-from .auth import KnoxAuthFactory
+from .auth import OpenflowAuthFactory
 from .client import NiFiClient
 from .flow_builder import analyze_flow_request
 from .best_practices import NiFiBestPractices, SmartFlowBuilder
@@ -44,17 +44,15 @@ def _redact_sensitive(obj: Any, max_items: int = 200) -> Any:
 	return obj
 
 
-def build_client(config: ServerConfig) -> NiFiClient:
-	verify = config.build_verify()
+def build_client(config: ServerConfig) -> Optional[NiFiClient]:
+	"""Build NiFi client with Snowflake Openflow authentication."""
 	nifi_base = config.build_nifi_base()
-	auth = KnoxAuthFactory(
-		gateway_url=config.knox_gateway_url,
-		token=config.knox_token,
-		cookie=config.knox_cookie,
-		user=config.knox_user,
-		password=config.knox_password,
-		token_endpoint=config.knox_token_endpoint,
-		passcode_token=config.knox_passcode_token,
+	if not nifi_base:
+		return None
+	
+	verify = config.build_verify()
+	auth = OpenflowAuthFactory(
+		pat_token=config.openflow_pat,
 		verify=verify,
 	)
 	session = auth.build_session()
@@ -66,12 +64,92 @@ def build_client(config: ServerConfig) -> NiFiClient:
 	)
 
 
-def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
+class ConnectionManager:
+	"""Manages NiFi client connection that can be configured at runtime."""
+	def __init__(self, initial_client: Optional[NiFiClient], config: ServerConfig):
+		self._client = initial_client
+		self._config = config
+		self._base_url: Optional[str] = config.openflow_base_url
+		self._pat_token: Optional[str] = config.openflow_pat
+	
+	def get_client(self) -> NiFiClient:
+		"""Get the current NiFi client, raising error if not configured."""
+		if self._client is None:
+			raise RuntimeError(
+				"NiFi connection not configured. Please use configure_connection() to set "
+				"OPENFLOW_BASE_URL and OPENFLOW_PAT."
+			)
+		return self._client
+	
+	def is_configured(self) -> bool:
+		"""Check if connection is configured."""
+		return self._client is not None
+	
+	def get_connection_info(self) -> Dict[str, Any]:
+		"""Get current connection information."""
+		return {
+			"configured": self.is_configured(),
+			"base_url": self._base_url or "Not set",
+			"pat_configured": bool(self._pat_token),
+		}
+	
+	def configure(self, base_url: str, pat_token: str) -> Dict[str, str]:
+		"""Configure or reconfigure the NiFi connection."""
+		self._base_url = base_url.rstrip("/")
+		self._pat_token = pat_token
+		
+		# Build new client
+		nifi_base = f"{self._base_url}/nifi-api"
+		verify = self._config.build_verify()
+		auth = OpenflowAuthFactory(
+			pat_token=self._pat_token,
+			verify=verify,
+		)
+		session = auth.build_session()
+		self._client = NiFiClient(
+			nifi_base,
+			session,
+			timeout_seconds=self._config.timeout_seconds,
+			proxy_context_path=self._config.proxy_context_path,
+		)
+		
+		return {
+			"status": "success",
+			"message": f"Connected to {self._base_url}",
+			"nifi_api_url": nifi_base
+		}
+
+
+def create_server(conn_manager: ConnectionManager, readonly: bool) -> FastMCP:
 	app = FastMCP("nifi-mcp-server")
+	
+	@app.tool()
+	async def configure_connection(base_url: str, pat_token: str) -> Dict[str, str]:
+		"""Configure the connection to Snowflake Openflow NiFi instance.
+		
+		Use this to set or update your connection settings if not configured via environment variables.
+		
+		Args:
+			base_url: Snowflake Openflow base URL (e.g., "https://of--account.snowflakecomputing.app/prefix")
+			pat_token: Your Programmatic Access Token (PAT)
+		
+		Returns:
+			Connection status and information
+		"""
+		return conn_manager.configure(base_url, pat_token)
+	
+	@app.tool()
+	async def get_connection_info() -> Dict[str, Any]:
+		"""Get current connection information and status.
+		
+		Shows whether the NiFi connection is configured and what base URL is being used.
+		"""
+		return conn_manager.get_connection_info()
 
 	@app.tool()
 	async def get_nifi_version() -> Dict[str, Any]:
 		"""Get NiFi version and build information. Works with both NiFi 1.x and 2.x."""
+		nifi = conn_manager.get_client()
 		data = nifi.get_version_info()
 		version_tuple = nifi.get_version_tuple()
 		is_2x = nifi.is_nifi_2x()
@@ -85,36 +163,70 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 	@app.tool()
 	async def get_root_process_group() -> Dict[str, Any]:
 		"""Return the root process group (read-only). Works with both NiFi 1.x and 2.x."""
+		nifi = conn_manager.get_client()
 		data = nifi.get_root_process_group()
 		return _redact_sensitive(data)
 
 	@app.tool()
 	async def list_processors(process_group_id: str) -> Dict[str, Any]:
 		"""List processors in a process group (read-only). Works with both NiFi 1.x and 2.x."""
+		nifi = conn_manager.get_client()
 		data = nifi.list_processors(process_group_id)
 		return _redact_sensitive(data)
 
 	@app.tool()
 	async def list_connections(process_group_id: str) -> Dict[str, Any]:
 		"""List connections in a process group (read-only). Works with both NiFi 1.x and 2.x."""
+		nifi = conn_manager.get_client()
 		data = nifi.list_connections(process_group_id)
 		return _redact_sensitive(data)
 
 	@app.tool()
 	async def get_bulletins(after_ms: Optional[int] = None) -> Dict[str, Any]:
 		"""Get recent bulletins since a timestamp in ms (read-only). Works with both NiFi 1.x and 2.x."""
+		nifi = conn_manager.get_client()
 		data = nifi.get_bulletins(after_ms)
 		return _redact_sensitive(data)
 
 	@app.tool()
 	async def list_parameter_contexts() -> Dict[str, Any]:
 		"""List parameter contexts (read-only). Works with both NiFi 1.x and 2.x. Note: schema may differ slightly between versions."""
+		nifi = conn_manager.get_client()
 		data = nifi.list_parameter_contexts()
+		return _redact_sensitive(data)
+	
+	@app.tool()
+	async def list_registries() -> Dict[str, Any]:
+		"""List all registry clients connected to NiFi (read-only). Shows NiFi Registry connections for versioned flows."""
+		nifi = conn_manager.get_client()
+		data = nifi.get_registries()
+		return _redact_sensitive(data)
+	
+	@app.tool()
+	async def get_registry_buckets(registry_id: str) -> Dict[str, Any]:
+		"""Get all buckets from a specific registry client (read-only). Buckets organize flows within a registry."""
+		nifi = conn_manager.get_client()
+		data = nifi.get_registry_buckets(registry_id)
+		return _redact_sensitive(data)
+	
+	@app.tool()
+	async def get_registry_flows(registry_id: str, bucket_id: str) -> Dict[str, Any]:
+		"""Get all versioned flows from a specific bucket in a registry (read-only). Shows available flow versions."""
+		nifi = conn_manager.get_client()
+		data = nifi.get_registry_flows(registry_id, bucket_id)
+		return _redact_sensitive(data)
+	
+	@app.tool()
+	async def get_registry_flow_versions(registry_id: str, bucket_id: str, flow_id: str) -> Dict[str, Any]:
+		"""Get all versions of a specific flow in a registry (read-only). Shows version history."""
+		nifi = conn_manager.get_client()
+		data = nifi.get_registry_flow_versions(registry_id, bucket_id, flow_id)
 		return _redact_sensitive(data)
 
 	@app.tool()
 	async def get_controller_services(process_group_id: Optional[str] = None) -> Dict[str, Any]:
 		"""Get controller services (read-only). If process_group_id is None, returns controller-level services. Works with both NiFi 1.x and 2.x."""
+		nifi = conn_manager.get_client()
 		data = nifi.get_controller_services(process_group_id)
 		return _redact_sensitive(data)
 
@@ -123,36 +235,42 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 	@app.tool()
 	async def get_processor_types() -> Dict[str, Any]:
 		"""Get all available processor types (read-only). Useful for discovering what processors can be created."""
+		nifi = conn_manager.get_client()
 		data = nifi.get_processor_types()
 		return _redact_sensitive(data)
 
 	@app.tool()
 	async def search_flow(query: str) -> Dict[str, Any]:
 		"""Search the NiFi flow for components (read-only). Returns processors, connections, and other components matching the search query."""
+		nifi = conn_manager.get_client()
 		data = nifi.search_flow(query)
 		return _redact_sensitive(data)
 
 	@app.tool()
 	async def get_connection_details(connection_id: str) -> Dict[str, Any]:
 		"""Get details about a specific connection including queue size and relationships (read-only)."""
+		nifi = conn_manager.get_client()
 		data = nifi.get_connection(connection_id)
 		return _redact_sensitive(data)
 
 	@app.tool()
 	async def get_processor_details(processor_id: str) -> Dict[str, Any]:
 		"""Get detailed information about a specific processor including configuration (read-only)."""
+		nifi = conn_manager.get_client()
 		data = nifi.get_processor(processor_id)
 		return _redact_sensitive(data)
 
 	@app.tool()
 	async def list_input_ports(process_group_id: str) -> Dict[str, Any]:
 		"""List input ports for a process group (read-only)."""
+		nifi = conn_manager.get_client()
 		data = nifi.get_input_ports(process_group_id)
 		return _redact_sensitive(data)
 
 	@app.tool()
 	async def list_output_ports(process_group_id: str) -> Dict[str, Any]:
 		"""List output ports for a process group (read-only)."""
+		nifi = conn_manager.get_client()
 		data = nifi.get_output_ports(process_group_id)
 		return _redact_sensitive(data)
 	
@@ -162,6 +280,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 		
 		Quick status check without fetching full processor details.
 		"""
+		nifi = conn_manager.get_client()
 		return nifi.get_processor_state(processor_id)
 	
 	@app.tool()
@@ -171,6 +290,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 		Useful before deleting connections - they must be empty to delete.
 		Returns: {'flowFilesQueued': int, 'bytesQueued': int}
 		"""
+		nifi = conn_manager.get_client()
 		return nifi.get_connection_queue_size(connection_id)
 	
 	@app.tool()
@@ -180,6 +300,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 		Returns processor counts by state, connection count, and total queued data.
 		Perfect for understanding the overall health and state of a flow.
 		"""
+		nifi = conn_manager.get_client()
 		return nifi.get_process_group_summary(process_group_id)
 	
 	@app.tool()
@@ -266,12 +387,14 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 		@app.tool()
 		async def start_processor(processor_id: str, version: int) -> Dict[str, Any]:
 			"""Start a processor. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			nifi = conn_manager.get_client()
 			data = nifi.start_processor(processor_id, version)
 			return _redact_sensitive(data)
 
 		@app.tool()
 		async def stop_processor(processor_id: str, version: int) -> Dict[str, Any]:
 			"""Stop a processor. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			nifi = conn_manager.get_client()
 			data = nifi.stop_processor(processor_id, version)
 			return _redact_sensitive(data)
 
@@ -292,6 +415,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 				position_x: X coordinate on the canvas (default: 0.0)
 				position_y: Y coordinate on the canvas (default: 0.0)
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.create_processor(process_group_id, processor_type, name, position_x, position_y)
 			return _redact_sensitive(data)
 
@@ -308,12 +432,14 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 				version: The current revision version
 				config: Configuration object with properties, scheduling strategy, etc.
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.update_processor(processor_id, version, config)
 			return _redact_sensitive(data)
 
 		@app.tool()
 		async def delete_processor(processor_id: str, version: int) -> Dict[str, Any]:
 			"""Delete a processor. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			nifi = conn_manager.get_client()
 			data = nifi.delete_processor(processor_id, version)
 			return _redact_sensitive(data)
 
@@ -336,6 +462,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 				destination_type: Destination type (PROCESSOR, INPUT_PORT, OUTPUT_PORT, FUNNEL)
 				relationships: Comma-separated list of relationships (e.g., 'success,failure')
 			"""
+			nifi = conn_manager.get_client()
 			rel_list = [r.strip() for r in relationships.split(',')]
 			data = nifi.create_connection(
 				process_group_id, source_id, source_type,
@@ -350,6 +477,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			Note: Connections with flowfiles in the queue cannot be deleted.
 			Check queue status with get_connection_details() first, or use empty_connection_queue().
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.delete_connection(connection_id, version)
 			return _redact_sensitive(data)
 
@@ -359,18 +487,21 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			
 			⚠️ WARNING: This permanently deletes flowfiles. Use before deleting connections with queued data.
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.empty_connection_queue(connection_id)
 			return _redact_sensitive(data)
 
 		@app.tool()
 		async def enable_controller_service(service_id: str, version: int) -> Dict[str, Any]:
 			"""Enable a controller service. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			nifi = conn_manager.get_client()
 			data = nifi.enable_controller_service(service_id, version)
 			return _redact_sensitive(data)
 
 		@app.tool()
 		async def disable_controller_service(service_id: str, version: int) -> Dict[str, Any]:
 			"""Disable a controller service. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			nifi = conn_manager.get_client()
 			data = nifi.disable_controller_service(service_id, version)
 			return _redact_sensitive(data)
 		
@@ -389,6 +520,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			
 			Returns the created service with ID for configuration.
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.create_controller_service(process_group_id, service_type, name)
 			return _redact_sensitive(data)
 		
@@ -399,6 +531,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			Note: Service must be in DISABLED state to update properties.
 			Use get_controller_service() to see available properties and current values.
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.update_controller_service(service_id, version, properties)
 			return _redact_sensitive(data)
 		
@@ -408,6 +541,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 		
 		Use this to check current configuration before updates.
 		"""
+		nifi = conn_manager.get_client()
 		data = nifi.get_controller_service(service_id)
 		return _redact_sensitive(data)
 	
@@ -427,6 +561,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			Before creating a DistributedMapCacheServer, check if one already exists:
 			find_controller_services_by_type("root", "org.apache.nifi.distributed.cache.server.map.DistributedMapCacheServer")
 		"""
+		nifi = conn_manager.get_client()
 		pg_id = None if process_group_id.lower() == "root" else process_group_id
 		matches = nifi.find_controller_services_by_type(pg_id, service_type)
 		
@@ -457,7 +592,46 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			  - Service must be DISABLED
 			  - No processors can reference this service
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.delete_controller_service(service_id, version)
+			return _redact_sensitive(data)
+		
+		@app.tool()
+		async def import_versioned_flow(
+			parent_pg_id: str,
+			registry_id: str,
+			bucket_id: str,
+			flow_id: str,
+			flow_name: str,
+			version: Optional[str] = None,
+			position_x: float = 0.0,
+			position_y: float = 0.0
+		) -> Dict[str, Any]:
+			"""Import a versioned flow from a registry. **WRITE OPERATION** - Requires NIFI_READONLY=false.
+			
+			This imports a versioned flow definition from a registry and creates a process group
+			with version control enabled.
+			
+			Args:
+				parent_pg_id: Parent process group ID (use "root" for root group)
+				registry_id: Registry client ID
+				bucket_id: Bucket ID in the registry
+				flow_id: Flow ID to import
+				flow_name: Name for the imported process group
+				version: Version string to import (e.g., "0.17.0-4b21614"). If not specified, imports latest version.
+				position_x: X coordinate on canvas
+				position_y: Y coordinate on canvas
+			"""
+			nifi = conn_manager.get_client()
+			# Handle "root" as a special case
+			if parent_pg_id.lower() == "root":
+				root = nifi.get_root_process_group()
+				parent_pg_id = root["processGroupFlow"]["id"]
+			
+			data = nifi.import_versioned_flow(
+				parent_pg_id, registry_id, bucket_id, flow_id, 
+				flow_name, version, position_x, position_y
+			)
 			return _redact_sensitive(data)
 		
 		@app.tool()
@@ -479,6 +653,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			
 			Example: start_new_flow("Data Ingestion Pipeline")
 			"""
+			nifi = conn_manager.get_client()
 			smart_builder = SmartFlowBuilder(nifi)
 			result = smart_builder.start_new_flow(flow_name, parent_pg_id)
 			return _redact_sensitive(result)
@@ -496,12 +671,14 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			
 			Returns the created process group with ID for adding processors.
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.create_process_group(parent_id, name, position_x, position_y)
 			return _redact_sensitive(data)
 		
 		@app.tool()
 		async def update_process_group_name(pg_id: str, version: int, name: str) -> Dict[str, Any]:
 			"""Rename a process group. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			nifi = conn_manager.get_client()
 			data = nifi.update_process_group(pg_id, version, name)
 			return _redact_sensitive(data)
 		
@@ -515,6 +692,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			
 			Use this to clean up empty organizational groups.
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.delete_process_group(pg_id, version)
 			return _redact_sensitive(data)
 		
@@ -525,6 +703,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			Input ports allow child process groups to receive data from parent groups.
 			Connect processors in parent group to this port to send data into the child group.
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.create_input_port(pg_id, name, position_x, position_y)
 			return _redact_sensitive(data)
 		
@@ -535,36 +714,42 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			Output ports allow child process groups to send data to parent groups.
 			Connect processors to this port, then connect the port to processors in parent group.
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.create_output_port(pg_id, name, position_x, position_y)
 			return _redact_sensitive(data)
 		
 		@app.tool()
 		async def update_input_port(port_id: str, version: int, name: str) -> Dict[str, Any]:
 			"""Update (rename) an input port. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			nifi = conn_manager.get_client()
 			data = nifi.update_input_port(port_id, version, name)
 			return _redact_sensitive(data)
 		
 		@app.tool()
 		async def update_output_port(port_id: str, version: int, name: str) -> Dict[str, Any]:
 			"""Update (rename) an output port. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			nifi = conn_manager.get_client()
 			data = nifi.update_output_port(port_id, version, name)
 			return _redact_sensitive(data)
 		
 		@app.tool()
 		async def delete_input_port(port_id: str, version: int) -> Dict[str, Any]:
 			"""Delete an input port. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			nifi = conn_manager.get_client()
 			data = nifi.delete_input_port(port_id, version)
 			return _redact_sensitive(data)
 		
 		@app.tool()
 		async def delete_output_port(port_id: str, version: int) -> Dict[str, Any]:
 			"""Delete an output port. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			nifi = conn_manager.get_client()
 			data = nifi.delete_output_port(port_id, version)
 			return _redact_sensitive(data)
 		
 		@app.tool()
 		async def get_parameter_context_details(context_id: str) -> Dict[str, Any]:
 			"""Get parameter context with all parameters."""
+			nifi = conn_manager.get_client()
 			data = nifi.get_parameter_context(context_id)
 			return _redact_sensitive(data)
 		
@@ -580,6 +765,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			  - Environment-specific URLs
 			  - API keys (use sensitive:true)
 			"""
+			nifi = conn_manager.get_client()
 			import json
 			params_list = json.loads(parameters) if parameters != "[]" else None
 			data = nifi.create_parameter_context(name, description, params_list)
@@ -591,6 +777,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			
 			Parameters should be JSON array if provided.
 			"""
+			nifi = conn_manager.get_client()
 			import json
 			params_list = json.loads(parameters) if parameters else None
 			data = nifi.update_parameter_context(context_id, version, name, None, params_list)
@@ -602,6 +789,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			
 			Note: Context must not be referenced by any process groups.
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.delete_parameter_context(context_id, version)
 			return _redact_sensitive(data)
 		
@@ -611,12 +799,14 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			
 			Ports are created in STOPPED state by default and must be started to receive data.
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.start_input_port(port_id, version)
 			return _redact_sensitive(data)
 		
 		@app.tool()
 		async def stop_input_port(port_id: str, version: int) -> Dict[str, Any]:
 			"""Stop an input port to disable data flow. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			nifi = conn_manager.get_client()
 			data = nifi.stop_input_port(port_id, version)
 			return _redact_sensitive(data)
 		
@@ -626,12 +816,14 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			
 			Ports are created in STOPPED state by default and must be started to send data.
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.start_output_port(port_id, version)
 			return _redact_sensitive(data)
 		
 		@app.tool()
 		async def stop_output_port(port_id: str, version: int) -> Dict[str, Any]:
 			"""Stop an output port to disable data flow. **WRITE OPERATION** - Requires NIFI_READONLY=false."""
+			nifi = conn_manager.get_client()
 			data = nifi.stop_output_port(port_id, version)
 			return _redact_sensitive(data)
 		
@@ -646,6 +838,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			  2. Apply context to process group
 			  3. Use #{db.host}, #{db.password} in processor properties
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.apply_parameter_context_to_process_group(pg_id, pg_version, context_id)
 			return _redact_sensitive(data)
 		
@@ -662,6 +855,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			
 			Use case: "Start all processors in my ETL group"
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.start_all_processors_in_group(pg_id)
 			return _redact_sensitive(data)
 		
@@ -678,6 +872,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			
 			Use case: "Stop all processors before making changes"
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.stop_all_processors_in_group(pg_id)
 			return _redact_sensitive(data)
 		
@@ -694,6 +889,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			
 			Use case: "Enable all services before starting flow"
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.enable_all_controller_services_in_group(pg_id)
 			return _redact_sensitive(data)
 		
@@ -712,6 +908,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 			
 			Use case: "My processor is stuck and won't stop, force terminate it"
 			"""
+			nifi = conn_manager.get_client()
 			data = nifi.terminate_processor(processor_id, version)
 			return _redact_sensitive(data)
 	
@@ -733,6 +930,7 @@ def create_server(nifi: NiFiClient, readonly: bool) -> FastMCP:
 		  - "What's broken in my pipeline?"
 		  - "Check for errors in my data ingestion group"
 		"""
+		nifi = conn_manager.get_client()
 		data = nifi.get_flow_health_status(pg_id)
 		return _redact_sensitive(data)
 
@@ -743,7 +941,8 @@ async def run_stdio() -> None:
 	# For FastMCP, prefer the built-in stdio runner
 	config = ServerConfig()
 	nifi = build_client(config)
-	server = create_server(nifi, readonly=config.readonly)
+	conn_manager = ConnectionManager(nifi, config)
+	server = create_server(conn_manager, readonly=config.readonly)
 	# run() is synchronous; call the async flavor directly
 	await server.run_stdio_async()
 
@@ -754,7 +953,8 @@ def main() -> None:
 		# Defer to FastMCP synchronous run helper for other transports when added
 		config = ServerConfig()
 		nifi = build_client(config)
-		server = create_server(nifi, readonly=config.readonly)
+		conn_manager = ConnectionManager(nifi, config)
+		server = create_server(conn_manager, readonly=config.readonly)
 		server.run(transport=transport)
 		return
 	anyio.run(run_stdio)

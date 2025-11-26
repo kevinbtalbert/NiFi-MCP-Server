@@ -12,23 +12,13 @@ class ServerConfig:
 	host: str = os.getenv("MCP_HOST", "127.0.0.1")
 	port: int = int(os.getenv("MCP_PORT", "3030"))
 
-	# Knox + NiFi
-	knox_gateway_url: str = os.getenv("KNOX_GATEWAY_URL", "")
-	nifi_api_base: Optional[str] = os.getenv("NIFI_API_BASE")
-
-	# Auth options
-	knox_token: Optional[str] = os.getenv("KNOX_TOKEN")
-	knox_cookie: Optional[str] = os.getenv("KNOX_COOKIE")
-	knox_user: Optional[str] = os.getenv("KNOX_USER")
-	knox_password: Optional[str] = os.getenv("KNOX_PASSWORD")
-	knox_token_endpoint: Optional[str] = os.getenv("KNOX_TOKEN_ENDPOINT")
-
-	# Optional passcode token (e.g., Livy/Knox) for alternate auth patterns
-	knox_passcode_token: Optional[str] = os.getenv("KNOX_PASSCODE_TOKEN")
+	# Snowflake Openflow configuration
+	openflow_base_url: Optional[str] = os.getenv("OPENFLOW_BASE_URL")
+	openflow_pat: Optional[str] = os.getenv("OPENFLOW_PAT")
 
 	# TLS/HTTP
-	verify_ssl_env: str = os.getenv("KNOX_VERIFY_SSL", "true").lower()
-	ca_bundle: Optional[str] = os.getenv("KNOX_CA_BUNDLE")
+	verify_ssl_env: str = os.getenv("VERIFY_SSL", "true").lower()
+	ca_bundle: Optional[str] = os.getenv("CA_BUNDLE")
 	timeout_seconds: int = int(os.getenv("HTTP_TIMEOUT_SECONDS", "30"))
 	max_retries: int = int(os.getenv("HTTP_MAX_RETRIES", "3"))
 	rate_limit_rps: float = float(os.getenv("HTTP_RATE_LIMIT_RPS", "5"))
@@ -37,19 +27,21 @@ class ServerConfig:
 	readonly: bool = os.getenv("NIFI_READONLY", "true").lower() == "true"
 	allowed_actions_csv: str = os.getenv("NIFI_ALLOWED_ACTIONS", "")
 	
-	# CDP-specific proxy headers
+	# CDP-specific proxy headers (kept for backward compatibility if needed)
 	proxy_context_path: Optional[str] = os.getenv("NIFI_PROXY_CONTEXT_PATH")
 
 	def build_verify(self) -> bool | str:
+		"""Build SSL verification setting for requests."""
 		if self.ca_bundle:
 			return self.ca_bundle
 		return self.verify_ssl_env not in {"0", "false", "no"}
 
-	def build_nifi_base(self) -> str:
-		if self.nifi_api_base:
-			return self.nifi_api_base.rstrip("/")
-		if not self.knox_gateway_url:
-			raise ValueError("KNOX_GATEWAY_URL or NIFI_API_BASE must be set")
-		return f"{self.knox_gateway_url.rstrip('/')}/nifi-api"
+	def build_nifi_base(self) -> Optional[str]:
+		"""Build the NiFi API base URL from Openflow base URL."""
+		if not self.openflow_base_url:
+			return None
+		# Append /nifi-api to the Openflow base URL
+		base = self.openflow_base_url.rstrip("/")
+		return f"{base}/nifi-api"
 
 

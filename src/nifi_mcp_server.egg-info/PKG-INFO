@@ -1,0 +1,551 @@
+Metadata-Version: 2.4
+Name: nifi-mcp-server
+Version: 0.8.0
+Summary: MCP server for Apache NiFi behind Knox with flow building capabilities
+Author-email: Kevin Talbert <ktalbert@cloudera.com>
+License: Apache-2.0
+Requires-Python: >=3.10
+Description-Content-Type: text/markdown
+License-File: LICENSE
+Requires-Dist: requests>=2.32.3
+Requires-Dist: pydantic>=2.8.2
+Requires-Dist: tenacity>=9.0.0
+Requires-Dist: anyio>=4.4.0
+Requires-Dist: mcp>=1.1.2
+Dynamic: license-file
+
+# NiFi MCP Server for Snowflake
+
+Model Context Protocol server providing selectable read and write access to Snowflake-managed Apache NiFi instances via OAuth2 authentication.
+
+**Works with both NiFi 1.x and 2.x** - automatic version detection and adaptation.
+
+![](/screenshots/Nifi-meet-mcp.png)
+
+## Features
+
+- **Automatic version detection** - Detects NiFi 1.x vs 2.x and adapts behavior
+- **Snowflake OAuth2 authentication** - Secure client credentials flow for Snowflake-managed NiFi instances
+- **Read-only by default** - Safe exploration of NiFi flows and configuration
+- **Intelligent flow building** - Pattern recognition and requirements gathering for complex flows
+- **24 read-only MCP tools** for exploring NiFi:
+  - `get_nifi_version()` - Version and build information
+  - `get_root_process_group()` - Root process group details
+  - `list_processors(process_group_id)` - List processors in a process group
+  - `list_connections(process_group_id)` - List connections in a process group
+  - `get_bulletins(after_ms?)` - Recent bulletins and alerts
+  - `list_parameter_contexts()` - Parameter contexts
+  - `get_controller_services(process_group_id?)` - Controller services
+  - `get_processor_types()` - Available processor types for flow building
+  - `search_flow(query)` - Search for components in the flow
+  - `get_connection_details(connection_id)` - Detailed connection information
+  - `get_processor_details(processor_id)` - Detailed processor configuration
+  - `list_input_ports(process_group_id)` - Input ports for a process group
+  - `list_output_ports(process_group_id)` - Output ports for a process group
+  - `get_processor_state(processor_id)` - Quick processor state check
+  - `check_connection_queue(connection_id)` - Queue size (flowfiles + bytes)
+  - `get_flow_summary(process_group_id)` - Flow statistics and health overview
+  - `analyze_flow_build_request(user_request)` - Intelligent pattern recognition and requirements gathering
+  - `get_parameter_context_details(context_id)` - Get parameter context with all parameters
+  - `get_flow_health_status(process_group_id)` - Comprehensive flow health check (processors, services, connections, errors)
+  - `find_controller_services_by_type(process_group_id, service_type)` - Search for existing controller services by type (prevents 409 conflicts)
+  - `check_configuration()` - Validate current environment configuration
+  - `get_setup_instructions()` - Interactive setup guidance for NiFi MCP Server
+  - `get_best_practices_guide()` - Best practices for building NiFi flows
+  - `get_recommended_workflow(flow_type)` - Step-by-step guidance for common flow patterns
+- **42 write operations** (when `NIFI_READONLY=false`):
+  - `start_processor(processor_id, version)` - Start a processor
+  - `stop_processor(processor_id, version)` - Stop a processor
+  - `create_processor(...)` - Create a new processor
+  - `update_processor_config(...)` - Update processor configuration
+  - `delete_processor(processor_id, version)` - Delete a processor
+  - `create_connection(...)` - Connect components
+  - `delete_connection(connection_id, version)` - Delete a connection
+  - `empty_connection_queue(connection_id)` - Empty flowfiles from queue (⚠️ data loss)
+  - `create_controller_service(pg_id, service_type, name)` - Create controller services (DBCPConnectionPool, RecordWriters, etc.)
+  - `update_controller_service_properties(service_id, version, properties)` - Configure service properties
+  - `get_controller_service_details(service_id)` - Get service configuration (read-only but listed here for context)
+  - `delete_controller_service(service_id, version)` - Remove controller services
+  - `enable_controller_service(service_id, version)` - Enable a controller service
+  - `disable_controller_service(service_id, version)` - Disable a controller service
+  - `create_process_group(parent_id, name, x, y)` - Create process groups (folders) for organizing flows
+  - `update_process_group_name(pg_id, version, name)` - Rename process groups
+  - `delete_process_group(pg_id, version)` - Remove empty process groups
+  - `create_input_port(pg_id, name, x, y)` - Create input ports for inter-process-group communication
+  - `create_output_port(pg_id, name, x, y)` - Create output ports for inter-process-group communication
+  - `update_input_port(port_id, version, name)` - Rename input ports
+  - `update_output_port(port_id, version, name)` - Rename output ports
+  - `delete_input_port(port_id, version)` - Remove input ports
+  - `delete_output_port(port_id, version)` - Remove output ports
+  - `create_parameter_context(name, description, parameters)` - Create parameter contexts for environment-specific config
+  - `update_parameter_context(context_id, version, ...)` - Update parameter contexts
+  - `delete_parameter_context(context_id, version)` - Remove parameter contexts
+  - `start_input_port(port_id, version)` - Start input port to enable data flow
+  - `stop_input_port(port_id, version)` - Stop input port
+  - `start_output_port(port_id, version)` - Start output port to enable data flow
+  - `stop_output_port(port_id, version)` - Stop output port
+  - `apply_parameter_context_to_process_group(pg_id, pg_version, context_id)` - Apply parameter context to enable #{param} usage
+  - `start_all_processors_in_group(pg_id)` - Bulk start all processors at once (10-15x faster!)
+  - `stop_all_processors_in_group(pg_id)` - Bulk stop all processors at once  
+  - `enable_all_controller_services_in_group(pg_id)` - Bulk enable all services at once
+  - `terminate_processor(processor_id, version)` - Force-terminate stuck processor (last resort)
+  - `start_new_flow(flow_name, flow_description)` - Smart flow builder that automatically creates process groups and enforces best practices
+
+## Prerequisites
+
+- Python 3.10 or higher
+- Access to a Snowflake account with OpenFlow enabled
+- An OpenFlow Runtime Integration created in Snowflake
+- Appropriate Snowflake privileges to access runtime integrations
+
+## Quick Start
+
+### Part 1: Get Your Snowflake OpenFlow Credentials
+
+#### Step 1: Find Your Runtime Integration
+
+**Option A: Using Snowsight UI (Recommended)**
+1. Log into Snowflake (Snowsight)
+2. Navigate to **Data → Openflow**
+3. Click on the **Runtimes** tab
+4. You'll see a list of your runtime integrations
+5. Note the name of the runtime you want to use
+
+**Option B: Using SQL**
+```sql
+-- List all data plane integrations
+SHOW OPENFLOW DATA PLANE INTEGRATIONS;
+
+-- List all integrations (includes OpenFlow)
+SHOW INTEGRATIONS;
+```
+
+**To get more details about a data plane integration:**
+
+If you have the **data_plane_id**, you can construct the integration name using this pattern:
+```
+OPENFLOW_DATAPLANE_<UUID_WITH_UNDERSCORES>
+```
+
+For example:
+- Data Plane ID: `6326a360-f961-4808-a50f-b0592557e5e5`
+- Integration Name: `OPENFLOW_DATAPLANE_6326A360_F961_4808_A50F_B0592557E5E5`
+
+**Steps to convert:**
+1. Take your data plane UUID
+2. Replace all hyphens (`-`) with underscores (`_`)
+3. Convert to uppercase
+4. Prefix with `OPENFLOW_DATAPLANE_`
+
+Then describe it:
+```sql
+-- Example with data_plane_id: 6326a360-f961-4808-a50f-b0592557e5e5
+DESCRIBE INTEGRATION OPENFLOW_DATAPLANE_6326A360_F961_4808_A50F_B0592557E5E5;
+```
+
+**To see runtimes associated with a data plane:**
+
+The best way is through **Snowsight UI**:
+1. Go to **Data → Openflow → Runtimes**
+2. You'll see all runtimes with their names and associated data planes
+3. Click on a runtime to see details including the gateway URL
+
+Unfortunately, there's no direct SQL command to list runtime integrations - you must use the Snowsight UI.
+
+**If you don't have a runtime integration**, create one:
+```sql
+-- First, ensure you have the necessary privileges
+GRANT CREATE OPENFLOW DATA PLANE INTEGRATION ON ACCOUNT TO ROLE your_role;
+GRANT CREATE OPENFLOW RUNTIME INTEGRATION ON ACCOUNT TO ROLE your_role;
+
+-- Create a data plane integration (if needed)
+CREATE OPENFLOW DATA PLANE INTEGRATION my_data_plane
+  oauth_redirect_uri = 'https://localhost'
+  enabled = true;
+
+-- Create a runtime integration (replace 'my_runtime' with your desired name)
+CREATE OPENFLOW RUNTIME INTEGRATION my_runtime
+  data_plane_integration = 'my_data_plane'
+  oauth_redirect_uri = 'https://localhost'
+  enabled = true;
+```
+
+**Note**: The runtime name you provide in `CREATE OPENFLOW RUNTIME INTEGRATION` will be the name you use in your gateway URL and OAuth commands.
+
+#### Step 2: Get OAuth2 Client ID and Secret
+
+Once you have your runtime integration name, retrieve the OAuth credentials:
+
+```sql
+-- Replace 'my_runtime' with your actual runtime integration name
+SELECT SYSTEM$SHOW_OAUTH_CLIENT_SECRETS('my_runtime');
+```
+
+This returns a JSON object like:
+```json
+{
+  "OAUTH_CLIENT_ID": "abc123def456ghi789...",
+  "OAUTH_CLIENT_SECRET": "xyz789uvw012rst345...",
+  "OAUTH_CLIENT_SECRET_2": "..."
+}
+```
+
+**Save these values** - you'll need them for configuration:
+- `OAUTH_CLIENT_ID` → Use for `SNOWFLAKE_CLIENT_ID`
+- `OAUTH_CLIENT_SECRET` → Use for `SNOWFLAKE_CLIENT_SECRET`
+
+#### Step 3: Get Your Gateway URL (Including Runtime Name)
+
+The gateway URL must include the runtime name in the path. The structure is:
+
+```
+https://<gateway-host>/<runtime-name>/nifi-api
+```
+
+**Option A: From Snowsight UI**
+1. Go to **Data → Openflow → Runtimes**
+2. Click on your runtime integration
+3. Find the **Gateway URL** in the runtime details
+4. Note the runtime name from the runtime details
+
+**Option B: Construct the URL**
+
+You need two pieces:
+1. **Gateway Host**: `https://<gateway-host>`
+2. **Runtime Name**: The name of your runtime integration
+
+Combine them as:
+```
+https://<gateway-host>/<runtime-name>/nifi-api
+```
+
+**Real Example:**
+- Gateway Host: `https://5mleve2m.openflow.sfengineering-openflow-dev-qa3.qa3.us-west-2.aws.snowflake-customer.app`
+- Runtime Name: `ncover-no-ecr-final`
+- **Full Gateway URL**: `https://5mleve2m.openflow.sfengineering-openflow-dev-qa3.qa3.us-west-2.aws.snowflake-customer.app/ncover-no-ecr-final/nifi-api`
+
+#### Step 4: Get Your Token Endpoint
+
+Your Snowflake account URL determines the token endpoint:
+
+**Find your Snowflake account URL** (you're already using it to log in):
+```
+https://<account-identifier>.snowflakecomputing.com
+```
+
+**Token endpoint** is:
+```
+https://<account-identifier>.snowflakecomputing.com/oauth/token-request
+```
+
+**Example**:
+- If your Snowflake URL is: `https://xyz12345.us-east-1.snowflakecomputing.com`
+- Your token endpoint is: `https://xyz12345.us-east-1.snowflakecomputing.com/oauth/token-request`
+
+### Part 2: Install and Configure the NiFi MCP Server
+
+Now that you have all your Snowflake credentials, let's set up the MCP server.
+
+#### Option 1: Claude Desktop (Local Installation)
+
+**1. Clone and Install**
+
+```bash
+git clone https://github.com/kevinbtalbert/nifi-mcp-server.git
+cd nifi-mcp-server
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e .
+```
+
+**2. Configure Claude Desktop**
+
+Edit your Claude Desktop configuration file:
+- **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
+- **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
+
+Add this configuration (replace the placeholder values with your actual credentials from Part 1):
+
+```json
+{
+  "mcpServers": {
+    "nifi-snowflake": {
+      "command": "/FULL/PATH/TO/nifi-mcp-server/.venv/bin/python",
+      "args": [
+        "-m",
+        "nifi_mcp_server.server"
+      ],
+      "env": {
+        "MCP_TRANSPORT": "stdio",
+        "SNOWFLAKE_CLIENT_ID": "your_oauth_client_id_from_step_2",
+        "SNOWFLAKE_CLIENT_SECRET": "your_oauth_client_secret_from_step_2",
+        "SNOWFLAKE_TOKEN_ENDPOINT": "https://your-account.snowflakecomputing.com/oauth/token-request",
+        "SNOWFLAKE_GATEWAY_URL": "https://your-gateway-host/your-runtime-name/nifi-api",
+        "NIFI_READONLY": "true"
+      }
+    }
+  }
+}
+```
+
+**Important**: Replace `/FULL/PATH/TO/nifi-mcp-server/` with the actual absolute path where you cloned the repository.
+
+**3. Restart Claude Desktop**
+
+Quit and reopen Claude Desktop to load the new configuration.
+
+**4. Test the Connection**
+
+In Claude Desktop, try asking:
+- "What version of NiFi am I running?"
+- "List all processors in the root process group"
+- "Show me the NiFi flow health status"
+
+#### Option 2: Direct Installation via uvx
+
+For direct installation without cloning the repository:
+
+**1. Configure Claude Desktop**
+
+Edit your Claude Desktop configuration file and add:
+
+```json
+{
+  "mcpServers": {
+    "nifi-snowflake": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/kevinbtalbert/nifi-mcp-server@main",
+        "run-server"
+      ],
+      "env": {
+        "MCP_TRANSPORT": "stdio",
+        "SNOWFLAKE_CLIENT_ID": "your_oauth_client_id_from_step_2",
+        "SNOWFLAKE_CLIENT_SECRET": "your_oauth_client_secret_from_step_2",
+        "SNOWFLAKE_TOKEN_ENDPOINT": "https://your-account.snowflakecomputing.com/oauth/token-request",
+        "SNOWFLAKE_GATEWAY_URL": "https://your-gateway-host/your-runtime-name/nifi-api",
+        "NIFI_READONLY": "true"
+      }
+    }
+  }
+}
+```
+
+**2. Restart Claude Desktop**
+
+The first time you use it, `uvx` will automatically download and install the package.
+
+## Complete Configuration Example
+
+Here's a real-world example showing all the pieces together:
+
+**Given these Snowflake values:**
+- Runtime Integration Name: `prod_nifi_runtime`
+- Snowflake Account: `xy12345.us-west-2`
+- OAuth Client ID: `SFOAuthClient_abc123def456`
+- OAuth Client Secret: `xyz789uvw012rst345`
+- Gateway Host: `https://abc123.openflow.snowflakecomputing.com`
+- **Full Gateway URL**: `https://abc123.openflow.snowflakecomputing.com/prod_nifi_runtime/nifi-api`
+
+**Your configuration would be:**
+
+```json
+{
+  "mcpServers": {
+    "nifi-snowflake": {
+      "command": "/Users/yourname/nifi-mcp-server/.venv/bin/python",
+      "args": ["-m", "nifi_mcp_server.server"],
+      "env": {
+        "MCP_TRANSPORT": "stdio",
+        "SNOWFLAKE_CLIENT_ID": "SFOAuthClient_abc123def456",
+        "SNOWFLAKE_CLIENT_SECRET": "xyz789uvw012rst345",
+        "SNOWFLAKE_TOKEN_ENDPOINT": "https://xy12345.us-west-2.snowflakecomputing.com/oauth/token-request",
+        "SNOWFLAKE_GATEWAY_URL": "https://abc123.openflow.snowflakecomputing.com/prod_nifi_runtime/nifi-api",
+        "NIFI_READONLY": "true"
+      }
+    }
+  }
+}
+```
+
+## Configuration Options
+
+All configuration is done via environment variables:
+
+### Required Configuration
+
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `SNOWFLAKE_CLIENT_ID` | Yes* | OAuth2 client ID from `SYSTEM$SHOW_OAUTH_CLIENT_SECRETS` |
+| `SNOWFLAKE_CLIENT_SECRET` | Yes* | OAuth2 client secret from `SYSTEM$SHOW_OAUTH_CLIENT_SECRETS` |
+| `SNOWFLAKE_TOKEN_ENDPOINT` | Yes* | Snowflake OAuth token endpoint (e.g., `https://<account>.snowflakecomputing.com/oauth/token-request`) |
+| `SNOWFLAKE_GATEWAY_URL` | Yes** | OpenFlow gateway URL **including runtime name** (e.g., `https://<gateway>/<runtime-name>/nifi-api`) |
+| `NIFI_API_BASE` | Yes** | Alternative: Direct NiFi API URL |
+
+\* Required for OAuth2 authentication
+\*\* Either `SNOWFLAKE_GATEWAY_URL` or `NIFI_API_BASE` must be set
+
+### Optional Configuration
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NIFI_READONLY` | `true` | Read-only mode. Set to `false` to enable write operations |
+| `VERIFY_SSL` | `true` | Verify SSL certificates |
+| `CA_BUNDLE` | None | Path to CA certificate bundle |
+| `HTTP_TIMEOUT_SECONDS` | `30` | HTTP request timeout |
+| `HTTP_MAX_RETRIES` | `3` | Maximum number of HTTP retries |
+| `HTTP_RATE_LIMIT_RPS` | `5` | Rate limit for HTTP requests (requests per second) |
+| `NIFI_ALLOWED_ACTIONS` | Empty | Comma-separated list of allowed write actions (when readonly=false) |
+| `NIFI_PROXY_CONTEXT_PATH` | None | Proxy context path header value |
+
+
+## Troubleshooting
+
+### Connection Issues
+
+**Error: "client_id, client_secret, and token_endpoint are required"**
+- Make sure all environment variables are set in your Claude Desktop config
+- Verify there are no typos in variable names
+
+**Error: "401 Unauthorized" or "403 Forbidden"**
+- Verify your OAuth credentials are correct
+- Run `SELECT SYSTEM$SHOW_OAUTH_CLIENT_SECRETS('your_runtime_name')` again to get fresh credentials
+- Make sure your runtime integration is enabled
+
+**Error: "Unable to connect to gateway"**
+- Verify the gateway URL is correct and **includes the runtime name**: `https://<gateway-host>/<runtime-name>/nifi-api`
+- Check that your runtime is running in Snowflake (Data → Openflow → Runtimes)
+- Ensure the URL structure matches: `/<runtime-name>/nifi-api` at the end
+
+**Error: "Token endpoint failed"**
+- Verify your Snowflake account identifier is correct
+- Make sure the token endpoint URL matches your account region
+- Check that OAuth is enabled for your runtime integration
+
+### Getting Help
+
+1. Check the MCP server logs in Claude Desktop:
+   - Look for error messages in the Claude Desktop developer console
+   - On macOS: `~/Library/Logs/Claude/`
+
+2. Verify your runtime is healthy in Snowflake:
+   ```sql
+   -- Check runtime status
+   SHOW OPENFLOW DATA PLANE INTEGRATIONS;
+   ```
+
+3. Test OAuth credentials directly:
+   ```sql
+   SELECT SYSTEM$SHOW_OAUTH_CLIENT_SECRETS('your_runtime_name');
+   ```
+
+## Quick Reference
+
+### Required Environment Variables
+
+```bash
+SNOWFLAKE_CLIENT_ID="<from SYSTEM$SHOW_OAUTH_CLIENT_SECRETS>"
+SNOWFLAKE_CLIENT_SECRET="<from SYSTEM$SHOW_OAUTH_CLIENT_SECRETS>"
+SNOWFLAKE_TOKEN_ENDPOINT="https://<account-id>.snowflakecomputing.com/oauth/token-request"
+SNOWFLAKE_GATEWAY_URL="https://<gateway-host>/<runtime-name>/nifi-api"
+```
+
+**Important**: The gateway URL must include your runtime name in the path!
+
+### Snowflake SQL Commands
+
+```sql
+-- List data plane integrations
+SHOW OPENFLOW DATA PLANE INTEGRATIONS;
+
+-- Get details about a specific data plane integration
+DESCRIBE INTEGRATION <integration_name>;
+
+-- Get OAuth credentials for a runtime
+SELECT SYSTEM$SHOW_OAUTH_CLIENT_SECRETS('runtime_name');
+
+-- Create runtime integration
+CREATE OPENFLOW RUNTIME INTEGRATION my_runtime
+  data_plane_integration = 'my_data_plane'
+  oauth_redirect_uri = 'https://localhost'
+  enabled = true;
+```
+
+**Finding Runtime Names:**
+- Runtime names are **NOT** shown by SQL commands
+- Use **Snowsight UI**: Data → Openflow → Runtimes
+- The runtime name is what you specified when creating it with `CREATE OPENFLOW RUNTIME INTEGRATION`
+
+### Finding Information
+
+| What You Need | Where to Find It |
+|---------------|------------------|
+| Runtime Integration Name | Snowsight: Data → Openflow → Runtimes |
+| OAuth Client ID/Secret | SQL: `SELECT SYSTEM$SHOW_OAUTH_CLIENT_SECRETS('runtime_name')` |
+| Gateway URL | Format: `https://<gateway-host>/<runtime-name>/nifi-api` (found in Snowsight: Data → Openflow → Runtimes) |
+| Snowflake Account ID | Your Snowflake login URL (the part before `.snowflakecomputing.com`) |
+| Token Endpoint | `https://<account-id>.snowflakecomputing.com/oauth/token-request` |
+
+## Example Usage
+
+### Read-Only Operations (Default)
+
+Once configured, you can ask Claude questions like:
+
+- "What version of NiFi am I running?"
+- "List all processors in the root process group"
+- "Show me recent bulletins"
+- "What parameter contexts are configured?"
+- "Tell me about the controller services"
+- "What processor types are available for building flows?"
+- "Search for processors containing 'kafka'"
+- "Show me the details of connection abc-123"
+
+### Write Operations (when NIFI_READONLY=false)
+
+**⚠️ WARNING: Write operations modify your NiFi flows. Use with caution!**
+
+To enable write operations, set `NIFI_READONLY=false` in your configuration. Then you can:
+
+- **Build flows**: "Create a LogAttribute processor named 'MyLogger' in the root process group"
+- **Manage processors**: "Start processor with ID abc-123", "Stop all processors in group xyz"
+- **Connect components**: "Create a connection from processor A to processor B for the 'success' relationship"
+- **Configure**: "Update the scheduling period of processor abc-123 to 30 seconds"
+- **Control services**: "Enable the DBCPConnectionPool controller service"
+
+**Examples:**
+```
+"Create a GenerateFlowFile processor in process group abc-123"
+"Connect processor source-123 to processor dest-456 for success relationship"
+"Start processor xyz-789"
+"Check the queue status for connection conn-456"
+"Empty the queue for connection conn-456 before deletion"  (⚠️ deletes flowfiles permanently)
+"Delete connection conn-456"
+```
+
+**Important Notes:**
+- **Version Tracking:** NiFi uses optimistic locking. Always fetch current versions before updates:
+  ```python
+  processor = get_processor_details(processor_id)
+  current_version = processor['revision']['version']
+  stop_processor(processor_id, current_version)
+  ```
+- **Queue Management:** Connections with flowfiles cannot be deleted. Use `get_connection_details()` to check queue status, then `empty_connection_queue()` if needed before deletion.
+
+
+**Using the example `"List all processors in the root process group"`, we see the following for the example NiFi Canvas:**
+
+![](/screenshots/nifi-canvas-1.png)
+
+![](/screenshots/nifi-readcanvas-1.png)
+
+
+**Using the example, `"What version of NiFi am I running?"`, we see the following:**
+
+![](/screenshots/nifi-version-check.png)
+
+
+## License
+
+Apache License 2.0

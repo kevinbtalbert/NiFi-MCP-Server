@@ -192,6 +192,55 @@ class NiFiClient:
 		"""List parameter contexts (both 1.x and 2.x, schema may differ slightly)."""
 		return self._get("flow/parameter-contexts")
 	
+	def get_registries(self) -> Dict[str, Any]:
+		"""Get all registry clients configured in NiFi."""
+		return self._get("flow/registries")
+	
+	def get_registry_buckets(self, registry_id: str) -> Dict[str, Any]:
+		"""Get all buckets from a specific registry client."""
+		return self._get(f"flow/registries/{registry_id}/buckets")
+	
+	def get_registry_flows(self, registry_id: str, bucket_id: str) -> Dict[str, Any]:
+		"""Get all flows from a specific bucket in a registry."""
+		return self._get(f"flow/registries/{registry_id}/buckets/{bucket_id}/flows")
+	
+	def get_registry_flow_versions(self, registry_id: str, bucket_id: str, flow_id: str) -> Dict[str, Any]:
+		"""Get all versions of a specific flow in a registry."""
+		return self._get(f"flow/registries/{registry_id}/buckets/{bucket_id}/flows/{flow_id}/versions")
+	
+	def import_versioned_flow(
+		self,
+		parent_pg_id: str,
+		registry_id: str,
+		bucket_id: str,
+		flow_id: str,
+		flow_name: str,
+		version: Optional[str] = None,
+		position_x: float = 0.0,
+		position_y: float = 0.0
+	) -> Dict[str, Any]:
+		"""Import a versioned flow from a registry into a process group. Requires NIFI_READONLY=false."""
+		version_info = {
+			"registryId": registry_id,
+			"bucketId": bucket_id,
+			"flowId": flow_id
+		}
+		# Only include version if specified, otherwise NiFi will use the latest
+		if version is not None:
+			version_info["version"] = version
+		
+		return self._post(
+			f"process-groups/{parent_pg_id}/process-groups",
+			{
+				"revision": {"version": 0},
+				"component": {
+					"name": flow_name,
+					"position": {"x": position_x, "y": position_y},
+					"versionControlInformation": version_info
+				}
+			}
+		)
+	
 	def get_parameter_context(self, context_id: str) -> Dict[str, Any]:
 		"""Get a specific parameter context with its parameters."""
 		return self._get(f"parameter-contexts/{context_id}")

@@ -1,0 +1,5 @@
+requests>=2.32.3
+pydantic>=2.8.2
+tenacity>=9.0.0
+anyio>=4.4.0
+mcp>=1.1.2
